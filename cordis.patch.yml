@@ -1,0 +1,7 @@
+- insert:
+    - id: esjzone
+      name: '@local/dsh-esjzone'
+      config:
+        ews_key: ''
+        ews_token: ''
+        chromePath: 'C:\Program Files\Google\Chrome\Application\chrome.exe'
