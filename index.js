@@ -1,7 +1,7 @@
 // dsh-esjzone — ESJ Zone 数据抓取插件
 import { fetchFavorites, fetchRecords, fetchComments, login } from './lib/scraper.js'
 
-export const inject = ['tools']
+export const inject = ['tools', 'connection']
 
 /**
  * @param {import('cordis').Context} ctx
@@ -177,5 +177,78 @@ export function apply(ctx, config) {
         return { ok: false, message: `抓取异常: ${err.message}` }
       }
     }
+  })
+
+  // ── 客户端 API 路由（设置面板用）──
+  // 不走 connection.rpc（会报 HTTP 405），直接用 webServer.register 注册原生路由。
+  // client.js 用 fetch() 发请求。
+  ctx.inject(['webServer'], (webCtx) => {
+    // 公共工具函数
+    const sendJson = (res, status, body) => {
+      const json = JSON.stringify(body)
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(json)
+    }
+    const readBody = (req) => new Promise((resolve) => {
+      let data = ''
+      req.on('data', chunk => { data += chunk })
+      req.on('end', () => {
+        try { resolve(JSON.parse(data || '{}')) }
+        catch (_) { resolve({}) }
+      })
+    })
+
+    // GET /esjzone/status
+    webCtx.effect(() => webCtx.webServer.register({
+      kind: 'exact',
+      path: '/esjzone/status',
+      handler: (_req, res) => {
+        sendJson(res, 200, {
+          loggedIn: !!(cfg.ews_key && cfg.ews_token),
+          email: cfg.login_email || ''
+        })
+      }
+    }), 'esjzone: GET /esjzone/status')
+
+    // POST /esjzone/login
+    webCtx.effect(() => webCtx.webServer.register({
+      kind: 'exact',
+      path: '/esjzone/login',
+      handler: async (req, res) => {
+        const body = await readBody(req)
+        const email = body.email
+        const password = body.password
+        if (!email || !password) {
+          return sendJson(res, 400, { ok: false, error: '缺少邮箱或密码' })
+        }
+
+        try {
+          const chromePath = cfg.chromePath || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+          const result = await login(chromePath, email, password)
+          if (!result.ok) {
+            return sendJson(res, 401, { ok: false, error: result.message || '登录失败' })
+          }
+
+          // 保存 Cookie，清除密码
+          const entry = webCtx.fiber.entry
+          const editor = webCtx.get('configEditor')
+          if (entry && editor) {
+            await editor.edit(entry, current => {
+              const next = { ...current, ews_key: result.ews_key, ews_token: result.ews_token, login_email: email }
+              delete next.login_password
+              return next
+            })
+          }
+          cfg.ews_key = result.ews_key
+          cfg.ews_token = result.ews_token
+          cfg.login_email = email
+          delete cfg.login_password
+
+          sendJson(res, 200, { ok: true, loggedIn: true, email })
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: `登录异常: ${err.message}` })
+        }
+      }
+    }), 'esjzone: POST /esjzone/login')
   })
 }
