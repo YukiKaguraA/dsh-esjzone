@@ -2,7 +2,7 @@
 
 ESJ Zone (esjzone.cc) 数据抓取插件，用于 DeepSeek Harness。
 
-通过 Puppeteer 自动登录 ESJ Zone，持久化 Cookie，提供收藏、阅读记录、评论抓取工具。
+通过 Chrome 登录 ESJ Zone，保存会话供 Agent 读取个人收藏、观看记录、我的回复和小说评论。
 
 ## 安装
 
@@ -25,9 +25,12 @@ plugin_manager install_bundle target=link:D:/路径/dsh-esjzone
 1. 去 DSH 设置 → ESJ Zone，输入 ESJ 账号密码，点击登录
 2. 登录成功后，即可通过 Agent 调用以下工具：
    - **esj_fetch_favorites** — 收藏列表（支持分页）
-   - **esj_fetch_records** — 阅读记录
-   - **esj_fetch_comments** — 小说评论区（需 novelId）
+   - **esj_fetch_records** — 个人中心的「觀看記錄」
+   - **esj_fetch_my_replies** — 当前账号的「我的回覆」，包含所属作品或帖子、回复内容、时间和原链接。可传 `page`，默认第 1 页。
+   - **esj_fetch_comments** — 指定小说详情页的评论，包含评论者、楼层、时间、正文、引用和原链接。传 `novelId`（如 `12345` 或 `12345.html`）及可选的 `page`。
    - **esj_login** — 手动触发登录
+
+「我的回复」和小说评论按站点的实际分页分组读取，页码从 1 开始。返回的 `count` 是本页条数，`totalPages` 是站点页数。登录失效、站点验证、页面结构异常和超出页码范围都会返回具体原因。
 
 ## 前提
 
@@ -38,7 +41,7 @@ plugin_manager install_bundle target=link:D:/路径/dsh-esjzone
 ## 开发
 
 - `pnpm install` 安装依赖
-- `pnpm link` 在 DSH 中以 link 模式加载
+- `pnpm test` 运行离线回归测试
 
 ## License
 

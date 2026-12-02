@@ -1,7 +1,5 @@
 // ESJ Zone 设置面板（client 侧）。
-// 通过 ctx.connection.rpc.call('/esjzone', ...) 调用 host 侧的 RPC 通道，
-// host 侧（index.js）负责跑 Puppeteer 登录并把 Cookie 存进配置。
-// 密码只在本机进程内流转，不写入聊天记录。
+// 通过 /esjzone/status 和 /esjzone/login 向 DSH host 读取状态或提交登录。
 window.__ModuleLoader__.load({
   id: '@local/dsh-esjzone',
   factory(require) {
@@ -13,7 +11,7 @@ window.__ModuleLoader__.load({
     const dict = {
       zh: {
         title: 'ESJ Zone 账号',
-        intro: '输入 ESJ Zone 邮箱和密码，登录成功后自动抓取并保存 Cookie。密码只在本机处理，不会写进聊天记录。',
+        intro: '输入 ESJ Zone 邮箱和密码，DSH 将登录 ESJ 并保存会话。',
         email: '邮箱',
         emailPh: 'ESJ 登录邮箱',
         password: '密码',
@@ -22,12 +20,14 @@ window.__ModuleLoader__.load({
         loggingIn: '登录中…',
         loggedIn: '已登录',
         notLoggedIn: '未登录',
+        checking: '正在读取登录状态…',
+        statusFailed: '无法读取登录状态',
         success: '登录成功，Cookie 已保存',
         failed: '登录失败：',
       },
       en: {
         title: 'ESJ Zone Account',
-        intro: 'Enter your ESJ Zone email and password; cookies are fetched and saved locally. The password never leaves this machine and is never written to chat.',
+        intro: 'Enter your ESJ Zone email and password. DSH signs in to ESJ and saves the session.',
         email: 'Email',
         emailPh: 'ESJ login email',
         password: 'Password',
@@ -36,6 +36,8 @@ window.__ModuleLoader__.load({
         loggingIn: 'Logging in…',
         loggedIn: 'Logged in',
         notLoggedIn: 'Not logged in',
+        checking: 'Checking sign-in status…',
+        statusFailed: 'Could not read sign-in status',
         success: 'Logged in, cookies saved',
         failed: 'Login failed: ',
       },
@@ -59,6 +61,7 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false)
       const [loggedIn, setLoggedIn] = useState(false)
       const [checking, setChecking] = useState(true)
+      const [statusFailed, setStatusFailed] = useState(false)
       const [message, setMessage] = useState(null)
       const [failed, setFailed] = useState(false)
 
@@ -67,12 +70,12 @@ window.__ModuleLoader__.load({
         checkStatus()
           .then(res => {
             if (!mounted) return
-            if (res && res.ok && res.value) {
-              setLoggedIn(res.value.loggedIn === true)
-              if (res.value.email) setEmail(res.value.email)
-            }
+            if (typeof res?.loggedIn !== 'boolean') throw new Error('Invalid sign-in status')
+            setStatusFailed(false)
+            setLoggedIn(res.loggedIn)
+            if (res.email) setEmail(res.email)
           })
-          .catch(() => {})
+          .catch(() => { if (mounted) setStatusFailed(true) })
           .finally(() => { if (mounted) setChecking(false) })
         return () => { mounted = false }
       }, [checkStatus])
@@ -92,7 +95,7 @@ window.__ModuleLoader__.load({
               setPassword('')
             } else {
               setFailed(true)
-              const detail = res && res.error ? res.error.message : ''
+              const detail = res?.error || ''
               setMessage(t('failed') + detail)
             }
           })
@@ -134,10 +137,8 @@ window.__ModuleLoader__.load({
             background: (busy || !email || !password) ? 'var(--dsw-alias-disabled, #555)' : 'var(--dsw-alias-primary, #247bbf)',
           },
         }, busy ? t('loggingIn') : t('login')),
-        (checking || loggedIn || message)
-          ? h('div', { style: { marginTop: 14, fontSize: 13, color: message ? statusColor : 'var(--dsw-alias-text-secondary, #888)' } },
-              message || (checking ? '' : (loggedIn ? t('loggedIn') : t('notLoggedIn'))))
-          : null,
+        h('div', { role: 'status', style: { marginTop: 14, fontSize: 13, color: statusColor } },
+          message || (checking ? t('checking') : statusFailed ? t('statusFailed') : t(loggedIn ? 'loggedIn' : 'notLoggedIn'))),
       )
     }
 

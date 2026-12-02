@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "ESJ Zone 数据抓取",
-    "description": "抓取 ESJ Zone (esjzone.cc) 用户的收藏、阅读记录和评论数据。通过 Puppeteer 模拟浏览器绕过 Cloudflare 防护，需要提供 ESJ 账号的 ews_key / ews_token Cookie。"
+    "description": "通过 ESJ Zone 登录会话读取当前账号的收藏、观看记录、我的回复，以及指定小说的评论。"
   }
 }

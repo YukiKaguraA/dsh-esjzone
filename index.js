@@ -1,5 +1,5 @@
 // dsh-esjzone — ESJ Zone 数据抓取插件
-import { fetchFavorites, fetchRecords, fetchComments, login } from './lib/scraper.js'
+import { fetchFavorites, fetchRecords, fetchComments, fetchMyReplies, login } from './lib/scraper.js'
 
 export const inject = ['tools', 'connection']
 
@@ -143,12 +143,12 @@ export function apply(ctx, config) {
   // ── 评论 ──
   ctx.tools.register({
     name: 'esj_fetch_comments',
-    description: '抓取 ESJ Zone 某本小说的评论区。需要小说 ID（从收藏或地址栏获取）和 Cookie 配置。',
+    description: '读取 ESJ Zone 指定小说详情页的评论。需要小说 ID 和已配置的 ESJ 登录会话。',
     parameters: {
       type: 'object',
       properties: {
-        novelId: { type: 'string', description: '小说 ID，如地址栏 /detail/12345 中的 12345。' },
-        page: { type: 'integer', description: '评论页码，默认 1。' }
+        novelId: { type: 'string', description: '小说 ID，如 /detail/12345.html 中的 12345。也接受 12345.html。' },
+        page: { type: 'integer', description: '站点评论页码，从 1 开始，默认 1。' }
       },
       required: ['novelId'],
       additionalProperties: false
@@ -159,23 +159,49 @@ export function apply(ctx, config) {
         if (!value || !value.ok) {
           return [{ type: 'text', text: '✗ ' + ((value && value.message) || '抓取失败') }]
         }
-        const items = value.items || []
-        const lines = items.map((it, i) =>
-          `${i + 1}. **${it.user}** (${it.time || '未知时间'})\n   ${it.content.substring(0, 300)}`
-        )
-        return [{ type: 'text', text: `💬 ESJ 评论（小说 ${value.novelId}，第 ${value.page} 页，共 ${value.count} 条）\n\n${lines.join('\n\n')}` }]
+        if (!value.count) return [{ type: 'text', text: '这本小说暂无评论。' }]
+        const lines = value.items.map(it => [
+          [it.floor, `**${it.user}**`, it.time].filter(Boolean).join(' · '),
+          it.quote && `引用：${it.quote.slice(0, 200)}`,
+          it.content.slice(0, 300),
+          it.url,
+        ].filter(Boolean).join('\n'))
+        return [{ type: 'text', text: `💬 ESJ 评论（小说 ${value.novelId}，第 ${value.page}/${value.totalPages} 页，本页 ${value.count} 条）\n\n${lines.join('\n\n')}` }]
       }
     },
     async execute(args) {
-      try {
-        if (!cfg.ews_key || !cfg.ews_token) {
-          return { ok: false, message: '未配置 ESJ Cookie。请用 esj_login 工具登录，或在插件配置中手动设置 ews_key / ews_token。' }
+      return fetchComments(cfg, args.novelId, args.page)
+    }
+  })
+
+  ctx.tools.register({
+    name: 'esj_fetch_my_replies',
+    description: '读取当前 ESJ Zone 账号的「我的回复」历史。按页返回作品或主题、自己的回复、时间和原链接。',
+    parameters: {
+      type: 'object',
+      properties: {
+        page: { type: 'integer', description: '站点回复页码，从 1 开始，默认 1。' },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true, properties: {} },
+      render: (_args, value) => {
+        if (!value || !value.ok) {
+          return [{ type: 'text', text: '✗ ' + ((value && value.message) || '读取失败') }]
         }
-        const result = await fetchComments(cfg, args.novelId, args.page || 1)
-        return JSON.parse(JSON.stringify(result))
-      } catch (err) {
-        return { ok: false, message: `抓取异常: ${err.message}` }
-      }
+        if (!value.count) return [{ type: 'text', text: 'ESJ 我的回复暂无记录。' }]
+        const lines = value.items.map(it => [
+          [`**${it.title}**`, it.time].filter(Boolean).join(' · '),
+          it.content.slice(0, 300),
+          it.url,
+        ].filter(Boolean).join('\n'))
+        return [{ type: 'text', text: `💬 ESJ 我的回复（第 ${value.page}/${value.totalPages} 页，本页 ${value.count} 条）\n\n${lines.join('\n\n')}` }]
+      },
+    },
+    async execute(args = {}) {
+      return fetchMyReplies(cfg, args.page)
     }
   })
 

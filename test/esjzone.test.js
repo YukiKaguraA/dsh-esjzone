@@ -1,0 +1,239 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { setImmediate } from 'node:timers/promises'
+import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+import puppeteer from 'puppeteer-core'
+import { apply } from '../index.js'
+
+const site = 'https://www.esjzone.cc'
+const detail = '/detail/12345.html'
+const auth = { ews_key: 'fixture-key', ews_token: 'fixture-token', login_email: 'reader@example.test' }
+const logout = '<a href="/my/logout">登出</a>'
+const comment = (id, floor = '#1') => `
+  <div class="comment" id="comment-${id}"><div class="comment-body">
+    <span class="comment-title"><a>讀者</a></span>
+    <span class="comment-meta comment-floor">${floor}</span><span class="comment-meta">2026-11-30</span>
+    <blockquote><p>引用另一則留言</p></blockquote><p class="comment-text">第一行<br>第二行</p>
+  </div></div>`
+const comments = (page, rows) => `<section class="comments-section comments-page-${page}">${rows}</section>`
+const reply = (id, path, body) => `<tr><td><div class="product-item"><div class="product-info">
+  <h5 class="product-title"><a href="${path}#comment-${id}">原討論串</a></h5>
+  <div class="book-ep">${body}</div><div class="book-update"><a href="/my/profile?uid=9">讀者</a></div>
+  <div class="book-update">回覆日期：2026-11-30 12:00:00</div>
+</div></div></td></tr>`
+const replies = (page, rows) => `<section class="reply-section reply-page-${page}">
+  <div class="table-responsive"><table class="table"><tbody>${rows}</tbody></table></div>
+</section>`
+const replyPage = (content) => `<title>我的回覆 - ESJ Zone</title>${logout}<div class="member-info">${content}</div>`
+const emptyPager = `<script>$('#page-selection-top, #page-selection-bottom').bootpag({ total: 0, page: 1 })</script>`
+
+function host(config = auth) {
+  const tools = new Map()
+  const routes = new Map()
+  apply({
+    tools: { register: tool => tools.set(tool.name, tool) },
+    inject: (_deps, callback) => callback({
+      effect: callback => callback(),
+      webServer: { register: route => routes.set(route.path, route.handler) },
+    }),
+  }, config)
+  return { tools, routes }
+}
+
+function browserFixture(t, { html, finalUrl, status = 200, headers = {} }) {
+  let visited
+  const browser = {
+    newPage: async () => ({
+      goto: async url => {
+        visited = url
+        return { status: () => status, headers: () => headers }
+      },
+      url: () => finalUrl || visited,
+      content: async () => html,
+    }),
+    setCookie: async () => {},
+    close: async () => {},
+  }
+  t.mock.method(puppeteer, 'launch', async () => browser)
+  return () => visited
+}
+
+test('novel comments select the actual page, authors, dates, multiline body and quote', async t => {
+  const requested = browserFixture(t, {
+    html: comments(1, comment(10) + comment(10)) + comments(2, comment(20, '#2')),
+  })
+  const { tools } = host()
+  const tool = tools.get('esj_fetch_comments')
+  const result = await tool.execute({ novelId: '12345.html', page: 2 })
+  assert.equal(requested(), site + detail)
+  assert.deepEqual(result, {
+    ok: true, novelId: '12345', page: 2, totalPages: 2, count: 1,
+    items: [{ id: 'comment-20', user: '讀者', content: '第一行\n第二行', quote: '引用另一則留言',
+      time: '2026-11-30', floor: '#2', url: site + detail + '#comment-20' }],
+  })
+  assert.match(tool.output.render({}, result)[0].text, /第一行\n/)
+  const first = await tool.execute({ novelId: '12345' })
+  assert.deepEqual(first.items.map(item => item.id), ['comment-10'])
+})
+
+test('novel comments reject invalid IDs and invalid page numbers', async t => {
+  const requested = browserFixture(t, { html: '' })
+  const tool = host().tools.get('esj_fetch_comments')
+  assert.equal((await tool.execute({ novelId: '../my/reply' })).code, 'invalid_novel_id')
+  assert.equal((await tool.execute({ novelId: '12345', page: 0 })).code, 'invalid_page')
+  assert.equal(requested(), undefined)
+})
+
+test('nested comment markup inside a row does not become another result', async t => {
+  const row = comment(10).replace('<blockquote>', '<aside><div class="comment">页面装饰</div></aside><blockquote>')
+  browserFixture(t, { html: comments(1, row) })
+  const result = await host().tools.get('esj_fetch_comments').execute({ novelId: '12345' })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.items.map(item => item.id), ['comment-10'])
+})
+
+test('verification terms in a comment body are treated as comment text', async t => {
+  browserFixture(t, { html: comments(1, comment(10).replace('第二行', '_cf_chl_opt')) })
+  const result = await host().tools.get('esj_fetch_comments').execute({ novelId: '12345' })
+  assert.equal(result.ok, true)
+  assert.equal(result.items[0].content, '第一行\n_cf_chl_opt')
+})
+
+test('novel comments distinguish a login redirect, site challenge and unexpected markup', async t => {
+  const tool = host().tools.get('esj_fetch_comments')
+  for (const fixture of [
+    { html: '<form class="login-box"></form>', finalUrl: `${site}/my/login`, code: 'auth_required' },
+    { html: '<form id="challenge-form"></form>', status: 403,
+      headers: { 'cf-mitigated': 'challenge' }, code: 'site_verification' },
+    { html: '<main>unrelated page</main>', code: 'unexpected_page' },
+  ]) {
+    await t.test(fixture.code, async t => {
+      browserFixture(t, fixture)
+      const result = await tool.execute({ novelId: '12345' })
+      assert.equal(result.ok, false)
+      assert.equal(result.code, fixture.code)
+    })
+  }
+})
+
+test('novel comments accept the site pager zero state and reject out-of-range pages', async t => {
+  browserFixture(t, { html: `<div class="book-detail"><h2>示例作品</h2></div>
+    <form class="row commentEditor"></form>${emptyPager}` })
+  const tool = host().tools.get('esj_fetch_comments')
+  assert.deepEqual(await tool.execute({ novelId: '12345' }), {
+    ok: true, novelId: '12345', page: 1, totalPages: 0, count: 0, items: [],
+  })
+  assert.equal((await tool.execute({ novelId: '12345', page: 2 })).code, 'page_out_of_range')
+})
+
+test('novel comments reject a site page that repeats an earlier page', async t => {
+  browserFixture(t, { html: comments(1, comment(10) + comment(20)) + comments(2, comment(20) + comment(10)) })
+  const result = await host().tools.get('esj_fetch_comments').execute({ novelId: '12345', page: 2 })
+  assert.equal(result.code, 'duplicate_page')
+})
+
+test('my replies read the signed-in account page without a novel ID', async t => {
+  const requested = browserFixture(t, { html: replyPage(
+    replies(1, reply(11, '/forum/12345/777.html', '第一頁')) +
+    replies(2, reply(12, detail, '我寫的<br>第二行')),
+  ) })
+  const tool = host().tools.get('esj_fetch_my_replies')
+  assert.ok(tool)
+  const result = await tool.execute({ page: 2 })
+  assert.equal(requested(), `${site}/my/reply`)
+  assert.deepEqual(result, { ok: true, page: 2, totalPages: 2, count: 1, items: [{
+    title: '原討論串', content: '我寫的\n第二行', time: '2026-11-30 12:00:00', url: `${site}${detail}#comment-12`,
+  }] })
+  assert.match(tool.output.render({}, result)[0].text, /我寫的/)
+  const first = await tool.execute({})
+  assert.equal(first.items[0].url, `${site}/forum/12345/777.html#comment-11`)
+  const beyondLast = await tool.execute({ page: 3 })
+  assert.equal(beyondLast.code, 'page_out_of_range')
+})
+
+test('replies without a comment permalink remain distinct on the same thread', async t => {
+  const unanchored = body => reply(11, '/forum/12345/777.html', body).replace('#comment-11', '')
+  browserFixture(t, { html: replyPage(
+    replies(1, unanchored('甲') + unanchored('乙')) + replies(2, unanchored('丙') + unanchored('丁')),
+  ) })
+  const tool = host().tools.get('esj_fetch_my_replies')
+  const first = await tool.execute({})
+  const second = await tool.execute({ page: 2 })
+  assert.deepEqual(first.items?.map(item => item.content), ['甲', '乙'])
+  assert.deepEqual(second.items?.map(item => item.content), ['丙', '丁'])
+})
+
+test('a 429 response is rate limiting even when the page shows a guest menu', async t => {
+  browserFixture(t, { html: '<a href="/my/login">登入 / 註冊</a>', status: 429 })
+  const result = await host().tools.get('esj_fetch_my_replies').execute({})
+  assert.equal(result.code, 'rate_limited')
+})
+
+test('my replies distinguish a missing session from the authenticated empty state', async t => {
+  const guest = host({}).tools.get('esj_fetch_my_replies')
+  assert.ok(guest)
+  assert.equal((await guest.execute({})).code, 'auth_required')
+  const tool = host().tools.get('esj_fetch_my_replies')
+  await t.test('guest HTML', async t => {
+    browserFixture(t, { html: '<a href="/my/login">登入 / 註冊</a>' })
+    assert.equal((await tool.execute({})).code, 'auth_required')
+  })
+  await t.test('authenticated empty HTML', async t => {
+    browserFixture(t, { html: replyPage(emptyPager) })
+    assert.deepEqual(await tool.execute({}), { ok: true, page: 1, totalPages: 0, count: 0, items: [] })
+  })
+})
+
+test('favorites and viewing history still work through the registered tools', async t => {
+  const { tools } = host()
+  await t.test('favorites', async t => {
+    browserFixture(t, { html: `${logout}<a href="/my/favorite">我的收藏</a>
+      <table><tr><td><a href="${detail}">示例作品</a></td><td>作者</td></tr></table>` })
+    const result = await tools.get('esj_fetch_favorites').execute({})
+    assert.equal(result.ok, true)
+    assert.equal(result.items[0].title, '示例作品')
+  })
+  await t.test('history', async t => {
+    browserFixture(t, { html: `${logout}<a href="/my/favorite">我的收藏</a><table class="table">
+      <tr id="view_12345"><td><h5 class="product-title"><a href="${detail}">示例作品</a></h5>
+      <div class="book-ep"><a href="/forum/12345/99.html">第九章</a></div></td></tr></table>` })
+    const result = await tools.get('esj_fetch_records').execute({})
+    assert.equal(result.ok, true)
+    assert.equal(result.items[0].lastRead, '第九章')
+  })
+})
+
+test('settings hydrate login state from the actual host status response', async () => {
+  const { routes } = host()
+  let response
+  routes.get('/esjzone/status')({ method: 'GET' }, {
+    writeHead() {},
+    end: body => { response = JSON.parse(body) },
+  })
+  let factory, Section, properties
+  let hook = 0
+  const updates = new Map()
+  const effects = []
+  runInNewContext(readFileSync(new URL('../client.js', import.meta.url), 'utf8'), {
+    window: { __ModuleLoader__: { load: module => { factory = module.factory } } },
+    fetch: async () => new Response(JSON.stringify(response)),
+  })
+  factory(() => ({
+    createElement() {},
+    useState: value => { const index = hook++; return [value, next => updates.set(index, next)] },
+    useEffect: effect => effects.push(effect),
+    useCallback: callback => callback,
+  })).apply({
+    effect() {},
+    slots: {
+      inject: (_name, register) => register(),
+      register: (options, section) => { Section = section; properties = options.inject() },
+    },
+  })
+  Section({ ...properties, t: key => key })
+  effects[0]()
+  await setImmediate()
+  assert.equal(updates.get(0), auth.login_email)
+  assert.equal(updates.get(3), true)
+})
