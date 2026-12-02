@@ -45,10 +45,15 @@ export function apply(ctx, config) {
       }
     },
     async execute(args) {
-      if (!cfg.ews_key || !cfg.ews_token) {
-        return { ok: false, message: '未配置 ESJ Cookie，请在插件配置中设置 ews_key 和 ews_token' }
+      try {
+        if (!cfg.ews_key || !cfg.ews_token) {
+          return { ok: false, message: '未配置 ESJ Cookie，请在插件配置中设置 ews_key 和 ews_token' }
+        }
+        const result = await fetchFavorites(cfg, args.page || 1)
+        return JSON.parse(JSON.stringify(result))
+      } catch (err) {
+        return { ok: false, message: `抓取异常: ${err.message}` }
       }
-      return await fetchFavorites(cfg, args.page || 1)
     }
   })
 
@@ -82,10 +87,15 @@ export function apply(ctx, config) {
       }
     },
     async execute(_args) {
-      if (!cfg.ews_key || !cfg.ews_token) {
-        return { ok: false, message: '未配置 ESJ Cookie，请在插件配置中设置 ews_key 和 ews_token' }
+      try {
+        if (!cfg.ews_key || !cfg.ews_token) {
+          return { ok: false, message: '未配置 ESJ Cookie，请在插件配置中设置 ews_key 和 ews_token' }
+        }
+        const result = await fetchRecords(cfg)
+        return JSON.parse(JSON.stringify(result))
+      } catch (err) {
+        return { ok: false, message: `抓取异常: ${err.message}` }
       }
-      return await fetchRecords(cfg)
     }
   })
 
@@ -128,10 +138,15 @@ export function apply(ctx, config) {
       }
     },
     async execute(args) {
-      if (!cfg.ews_key || !cfg.ews_token) {
-        return { ok: false, message: '未配置 ESJ Cookie，请在插件配置中设置 ews_key 和 ews_token' }
+      try {
+        if (!cfg.ews_key || !cfg.ews_token) {
+          return { ok: false, message: '未配置 ESJ Cookie，请在插件配置中设置 ews_key 和 ews_token' }
+        }
+        const result = await fetchComments(cfg, args.novelId, args.page || 1)
+        return JSON.parse(JSON.stringify(result))
+      } catch (err) {
+        return { ok: false, message: `抓取异常: ${err.message}` }
       }
-      return await fetchComments(cfg, args.novelId, args.page || 1)
     }
   })
 }
