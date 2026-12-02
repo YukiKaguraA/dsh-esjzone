@@ -9,9 +9,7 @@
     "./icon": "./icon.svg"
   },
   "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    }
+    "bundle": { "patch": "./cordis.patch.yml" }
   },
   "files": [
     "index.js",

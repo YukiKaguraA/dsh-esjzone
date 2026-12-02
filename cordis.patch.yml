@@ -1,7 +1,4 @@
 - insert:
     - id: esjzone
       name: '@local/dsh-esjzone'
-      config:
-        ews_key: '96e5da36a4SXrly6ERQvqlAu7PaE_c5v15tpJSr_mEgOn9GB82XSoLZVgmcAH3Zd4P9g'
-        ews_token: '39f049464eIVlcH1TOqjotDRhR4UzGcQSbFWb7qDek2ANFhsKlhJJ_WpHBmerxgo7yXxM'
-        chromePath: 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+      view: page

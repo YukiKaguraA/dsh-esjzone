@@ -1,2 +1,7 @@
 node_modules/
 .git/
+
+# 诊断产物（一次性调试 HTML/PNG 转储与探测脚本）
+diag/
+lib/diag-*.js
+lib/diag-*.mjs
