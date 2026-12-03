@@ -6,19 +6,29 @@ ESJ Zone (esjzone.cc) 数据抓取插件，用于 DeepSeek Harness。
 
 ## 安装
 
+### 手动安装
+
 ```powershell
-git clone <仓库地址>
+git clone https://github.com/YukiKaguraA/dsh-esjzone.git
 cd dsh-esjzone
 pnpm install
 ```
 
-然后在 DSH 中安装插件：
+然后在 DSH 中调用插件管理工具安装。
 
 ```
-plugin_manager install_bundle target=link:D:/路径/dsh-esjzone
+plugin_manager action=install_bundle target=link:D:/路径/dsh-esjzone
 ```
 
 或者去 DSH 设置 → 插件管理 → 从本地安装，选择 `link:` 路径。
+
+### 交给 DSH Agent 安装
+
+在启用了 `plugin_manager` 工具的 DSH 会话中，发送下面这段话。可把示例路径换成你希望长期存放插件的本地目录。
+
+> 请帮我安装 dsh-esjzone。把 `https://github.com/YukiKaguraA/dsh-esjzone.git` 克隆到 `D:/Plugins/dsh-esjzone`。如果这个目录已有该仓库的克隆，直接使用它。在仓库目录运行 `pnpm install`，然后调用 `plugin_manager`，使用 `action=install_bundle`、`target=link:D:/Plugins/dsh-esjzone` 和 `enabled=true`。安装后检查插件是否已启用。如果 DSH 提示需要重启，告诉我。
+
+安装后，在 DSH 设置的 ESJ Zone 面板登录自己的账号。
 
 ## 使用
 
