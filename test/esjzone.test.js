@@ -77,19 +77,27 @@ test('browser launch defaults to an offscreen headful window with a persistent p
   assert.ok(!visible.args.includes('--window-position=-32000,-32000'))
 })
 
-function stubSignIn(t, { cookies, html = '<a href="/my/logout">登出</a>我的收藏', challenge = false, form = true, clearFails = false, profileNavFails = false } = {}) {
+function stubSignIn(t, { cookies, html = '<a href="/my/logout">登出</a>我的收藏', challenge = false, form = true, clearFails = false, profileNavFails = false, profileResponse } = {}) {
   const delays = new Set([1500, 2500, 4000, 3000])
   const schedule = globalThis.setTimeout
   t.mock.method(globalThis, 'setTimeout', (fn, delay, ...args) => schedule(fn, delays.has(delay) ? 0 : delay, ...args))
   let attempt = 0
   t.mock.method(puppeteer, 'launch', async () => {
     attempt += 1
+    let currentUrl
     return {
       newPage: async () => ({
         setUserAgent: async () => {},
         goto: async url => {
-          if (profileNavFails && String(url).includes('/my/profile')) throw new Error('net::ERR_ABORTED')
+          const profile = new URL(url).pathname === '/my/profile'
+          if (profile && profileNavFails) throw new Error('net::ERR_ABORTED')
+          const response = profile ? profileResponse : undefined
+          const responseUrl = response?.url ?? url
+          const status = response?.status ?? 200
+          currentUrl = response?.currentUrl ?? responseUrl
+          return { url: () => responseUrl, status: () => status }
         },
+        url: () => currentUrl,
         $: async () => form ? ({ click: async () => {}, type: async () => {} }) : null,
         cookies: async () => cookies
           ? cookies(attempt)
@@ -477,6 +485,31 @@ test('login does not trust the profile check when its navigation fails', async t
   assert.equal(result.ok, false)
   assert.match(result.message, /无法确认账号状态/)
   assert.equal(edits, 0)
+})
+
+test('login only saves an account after a successful ESJ profile response', async t => {
+  for (const [name, profileResponse] of [
+    ['HTTP error with an authenticated header', { status: 503 }],
+    ['redirect to the ESJ homepage', { url: `${site}/` }],
+    ['redirect to another origin', { url: 'https://other.example.test/my/profile' }],
+    ['document changes after a successful profile response', { currentUrl: `${site}/` }],
+  ]) {
+    await t.test(name, async t => {
+      stubSignIn(t, { profileResponse })
+      let edits = 0
+      const editor = { async edit() { edits += 1 } }
+      const { tools, routes } = host(auth, { entry: { id: 'esjzone' }, editor })
+      const credentials = { email: 'new@example.test', password: 'fixture-password' }
+      const agent = await tools.get('esj_login').execute(credentials)
+      assert.equal(agent.ok, false)
+      assert.match(agent.message, /无法确认账号状态/)
+      const panel = await request(routes, '/esjzone/login', credentials)
+      assert.equal(panel.body.ok, false)
+      assert.equal(edits, 0)
+      const saved = await request(routes, '/esjzone/status')
+      assert.equal(saved.body.email, auth.login_email)
+    })
+  }
 })
 
 test('settings hydrate login state from the actual host status response', async () => {
