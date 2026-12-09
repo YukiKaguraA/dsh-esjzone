@@ -77,20 +77,28 @@ test('browser launch defaults to an offscreen headful window with a persistent p
   assert.ok(!visible.args.includes('--window-position=-32000,-32000'))
 })
 
-function stubSignIn(t) {
-  const delays = new Set([1500, 2500, 4000])
+function stubSignIn(t, { cookies, html = '<a href="/my/logout">登出</a>我的收藏', challenge = false, form = true } = {}) {
+  const delays = new Set([1500, 2500, 4000, 3000])
   const schedule = globalThis.setTimeout
   t.mock.method(globalThis, 'setTimeout', (fn, delay, ...args) => schedule(fn, delays.has(delay) ? 0 : delay, ...args))
-  t.mock.method(puppeteer, 'launch', async () => ({
-    newPage: async () => ({
-      setUserAgent: async () => {},
-      goto: async () => {},
-      $: async () => ({ click: async () => {}, type: async () => {} }),
-      cookies: async () => [{ name: 'ews_key', value: 'new-key' }, { name: 'ews_token', value: 'new-token' }],
-      content: async () => '我的收藏',
-    }),
-    close: async () => {},
-  }))
+  let attempt = 0
+  t.mock.method(puppeteer, 'launch', async () => {
+    attempt += 1
+    return {
+      newPage: async () => ({
+        setUserAgent: async () => {},
+        goto: async () => {},
+        $: async () => form ? ({ click: async () => {}, type: async () => {} }) : null,
+        cookies: async () => cookies
+          ? cookies(attempt)
+          : [{ name: 'ews_key', value: `new-key-${attempt}` }, { name: 'ews_token', value: `new-token-${attempt}` }],
+        content: async () => html,
+        evaluate: async () => challenge,
+      }),
+      deleteMatchingCookies: async () => {},
+      close: async () => {},
+    }
+  })
 }
 
 function browserFixture(t, { html, finalUrl, status = 200, headers = {} }) {
@@ -373,7 +381,7 @@ test('both login entrances save the selected account on the owning entry and sur
   assert.equal(persisted.login_email, 'agent@example.test')
   const panel = await request(routes, '/esjzone/login', { email: 'panel@example.test', password: 'second-password' })
   assert.equal(panel.status, 200)
-  assert.deepEqual(persisted, { ews_key: 'new-key', ews_token: 'new-token', login_email: 'panel@example.test', chromePath: 'fixture-chrome' })
+  assert.deepEqual(persisted, { ews_key: 'new-key-2', ews_token: 'new-token-2', login_email: 'panel@example.test', chromePath: 'fixture-chrome' })
   const fresh = await request(host(persisted).routes, '/esjzone/status')
   assert.deepEqual(fresh.body, { loggedIn: true, email: 'panel@example.test' })
 })
@@ -392,6 +400,54 @@ test('login reports save failure and retains the last account with missing or fa
     const saved = await request(routes, '/esjzone/status')
     assert.deepEqual(saved.body, { loggedIn: true, email: auth.login_email })
   }
+})
+
+test('login refuses to save a session that is still the old one', async t => {
+  stubSignIn(t, {
+    cookies: () => [{ name: 'ews_key', value: 'fixture-key' }, { name: 'ews_token', value: 'fixture-token' }],
+  })
+  let edits = 0
+  const editor = { async edit() { edits += 1 } }
+  const { tools } = host(auth, { entry: { id: 'esjzone' }, editor })
+  const result = await tools.get('esj_login').execute({ email: 'new@example.test', password: 'new-password' })
+  assert.equal(result.ok, false)
+  assert.match(result.message, /新会话/)
+  assert.equal(edits, 0)
+})
+
+test('login waits for site verification and distinguishes timeout from a missing form', async t => {
+  for (const [challenge, pattern] of [
+    [true, /站点验证/],
+    [false, /未找到登录表单/],
+  ]) {
+    await t.test(challenge ? 'timeout' : 'missing form', async t => {
+      stubSignIn(t, { form: false, challenge })
+      const { tools } = host({ ...auth, loginTimeoutMs: 1200 })
+      const result = await tools.get('esj_login').execute({ email: 'new@example.test', password: 'new-password' })
+      assert.equal(result.ok, false)
+      assert.match(result.message, pattern)
+    })
+  }
+})
+
+test('profile lock errors are classified as profile_busy', async t => {
+  t.mock.method(puppeteer, 'launch', async () => {
+    throw new Error('The browser is already running for C:\\Users\\example\\chrome-profile. Please close all instances.')
+  })
+  const result = await host().tools.get('esj_fetch_favorites').execute({})
+  assert.equal(result.code, 'profile_busy')
+})
+
+test('history and login also report a busy profile distinctly', async t => {
+  t.mock.method(puppeteer, 'launch', async () => {
+    throw new Error('The browser is already running for C:\\Users\\example\\chrome-profile. Please close all instances.')
+  })
+  const history = await host().tools.get('esj_fetch_records').execute({})
+  assert.equal(history.code, 'profile_busy')
+
+  const login = await host(auth).tools.get('esj_login').execute({ email: 'new@example.test', password: 'new-password' })
+  assert.equal(login.ok, false)
+  assert.match(login.message, /占用/)
 })
 
 test('settings hydrate login state from the actual host status response', async () => {

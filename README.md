@@ -53,8 +53,9 @@ plugin_manager action=install_bundle target=link:D:/路径/dsh-esjzone
 - `browserMode: headless` — 改回无头模式；速度更快，但 ESJ 可能返回验证页。
 - `profileDir` — 自定义 Chrome profile 目录；同一个目录不能同时被两个 Chrome 实例使用，插件内部已串行抓取。
 - `chromePath` — Chrome 可执行文件路径。
+- `loginTimeoutMs` — 登录时等待登录表单或站点验证的上限，默认 120000 毫秒。
 
-登录时会打开一个可见的 Chrome 窗口，方便在出现站点验证时手动完成。
+登录时会打开一个可见的 Chrome 窗口。窗口会等待站点验证完成后再找表单；超时和找不到表单会返回不同的提示。登录会先清除旧的 `ews_key` / `ews_token` 会话（保留站点验证 Cookie），只有拿到新会话并在个人资料页确认已登录后才写入配置，失败时不会把旧会话保存成新账号。
 
 ## 前提
 
