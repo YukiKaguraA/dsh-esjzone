@@ -77,7 +77,7 @@ test('browser launch defaults to an offscreen headful window with a persistent p
   assert.ok(!visible.args.includes('--window-position=-32000,-32000'))
 })
 
-function stubSignIn(t, { cookies, html = '<a href="/my/logout">登出</a>我的收藏', challenge = false, form = true } = {}) {
+function stubSignIn(t, { cookies, html = '<a href="/my/logout">登出</a>我的收藏', challenge = false, form = true, clearFails = false, profileNavFails = false } = {}) {
   const delays = new Set([1500, 2500, 4000, 3000])
   const schedule = globalThis.setTimeout
   t.mock.method(globalThis, 'setTimeout', (fn, delay, ...args) => schedule(fn, delays.has(delay) ? 0 : delay, ...args))
@@ -87,7 +87,9 @@ function stubSignIn(t, { cookies, html = '<a href="/my/logout">登出</a>我的�
     return {
       newPage: async () => ({
         setUserAgent: async () => {},
-        goto: async () => {},
+        goto: async url => {
+          if (profileNavFails && String(url).includes('/my/profile')) throw new Error('net::ERR_ABORTED')
+        },
         $: async () => form ? ({ click: async () => {}, type: async () => {} }) : null,
         cookies: async () => cookies
           ? cookies(attempt)
@@ -95,7 +97,9 @@ function stubSignIn(t, { cookies, html = '<a href="/my/logout">登出</a>我的�
         content: async () => html,
         evaluate: async () => challenge,
       }),
-      deleteMatchingCookies: async () => {},
+      deleteMatchingCookies: async () => {
+        if (clearFails) throw new Error('Storage quota exceeded')
+      },
       close: async () => {},
     }
   })
@@ -448,6 +452,31 @@ test('history and login also report a busy profile distinctly', async t => {
   const login = await host(auth).tools.get('esj_login').execute({ email: 'new@example.test', password: 'new-password' })
   assert.equal(login.ok, false)
   assert.match(login.message, /占用/)
+})
+
+test('login aborts when the previous session cannot be cleared', async t => {
+  stubSignIn(t, {
+    clearFails: true,
+    cookies: () => [{ name: 'ews_key', value: 'other-account-key' }, { name: 'ews_token', value: 'other-account-token' }],
+  })
+  let edits = 0
+  const editor = { async edit() { edits += 1 } }
+  const { tools } = host(auth, { entry: { id: 'esjzone' }, editor })
+  const result = await tools.get('esj_login').execute({ email: 'new@example.test', password: 'new-password' })
+  assert.equal(result.ok, false)
+  assert.match(result.message, /清除旧会话/)
+  assert.equal(edits, 0)
+})
+
+test('login does not trust the profile check when its navigation fails', async t => {
+  stubSignIn(t, { profileNavFails: true })
+  let edits = 0
+  const editor = { async edit() { edits += 1 } }
+  const { tools } = host({ ...auth, loginTimeoutMs: 1000 }, { entry: { id: 'esjzone' }, editor })
+  const result = await tools.get('esj_login').execute({ email: 'new@example.test', password: 'new-password' })
+  assert.equal(result.ok, false)
+  assert.match(result.message, /无法确认账号状态/)
+  assert.equal(edits, 0)
 })
 
 test('settings hydrate login state from the actual host status response', async () => {
