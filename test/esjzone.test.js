@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { Readable } from 'node:stream'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
@@ -28,17 +29,49 @@ const replies = (page, rows) => `<section class="reply-section reply-page-${page
 const replyPage = (content) => `<title>我的回覆 - ESJ Zone</title>${logout}<div class="member-info">${content}</div>`
 const emptyPager = `<script>$('#page-selection-top, #page-selection-bottom').bootpag({ total: 0, page: 1 })</script>`
 
-function host(config = auth) {
+function host(config = auth, { entry, editor } = {}) {
   const tools = new Map()
   const routes = new Map()
   apply({
+    fiber: { entry },
+    get: name => name === 'configEditor' ? editor : undefined,
     tools: { register: tool => tools.set(tool.name, tool) },
     inject: (_deps, callback) => callback({
+      fiber: {},
+      get: () => editor,
       effect: callback => callback(),
       webServer: { register: route => routes.set(route.path, route.handler) },
     }),
   }, config)
   return { tools, routes }
+}
+
+function request(routes, path, body) {
+  return new Promise(resolve => {
+    let status
+    const req = Readable.from(body ? [JSON.stringify(body)] : [])
+    req.method = body ? 'POST' : 'GET'
+    routes.get(path)(req, {
+      writeHead: code => { status = code },
+      end: value => resolve({ status, body: JSON.parse(value) }),
+    })
+  })
+}
+
+function stubSignIn(t) {
+  const delays = new Set([1500, 2500, 4000])
+  const schedule = globalThis.setTimeout
+  t.mock.method(globalThis, 'setTimeout', (fn, delay, ...args) => schedule(fn, delays.has(delay) ? 0 : delay, ...args))
+  t.mock.method(puppeteer, 'launch', async () => ({
+    newPage: async () => ({
+      setUserAgent: async () => {},
+      goto: async () => {},
+      $: async () => ({ click: async () => {}, type: async () => {} }),
+      cookies: async () => [{ name: 'ews_key', value: 'new-key' }, { name: 'ews_token', value: 'new-token' }],
+      content: async () => '我的收藏',
+    }),
+    close: async () => {},
+  }))
 }
 
 function browserFixture(t, { html, finalUrl, status = 200, headers = {} }) {
@@ -164,6 +197,27 @@ test('replies without a comment permalink remain distinct on the same thread', a
   assert.deepEqual(second.items?.map(item => item.content), ['丙', '丁'])
 })
 
+test('a partial reply page preserves valid rows and reports skipped rows without claiming a repeat', async t => {
+  const first = reply(11, detail, '甲') + reply(12, detail, '乙')
+  const removed = '<tr><td>回覆已刪除</td></tr>'
+  browserFixture(t, { html: replyPage(replies(1, first) + replies(2, first + removed) + replies(3, removed)) })
+  const tool = host().tools.get('esj_fetch_my_replies')
+  const partial = await tool.execute({ page: 2 })
+  assert.equal(partial.ok, true)
+  assert.equal(partial.count, 2)
+  assert.equal(partial.skippedCount, 1)
+  assert.deepEqual(partial.items.map(item => item.content), ['甲', '乙'])
+  assert.match(tool.output.render({}, partial)[0].text, /跳过 1 条/)
+  assert.equal((await tool.execute({ page: 3 })).code, 'unexpected_page')
+})
+
+test('identical complete reply pages still report a repeat', async t => {
+  const row = reply(11, detail, '甲')
+  browserFixture(t, { html: replyPage(replies(1, row) + replies(2, row)) })
+  const result = await host().tools.get('esj_fetch_my_replies').execute({ page: 2 })
+  assert.equal(result.code, 'duplicate_page')
+})
+
 test('a 429 response is rate limiting even when the page shows a guest menu', async t => {
   browserFixture(t, { html: '<a href="/my/login">登入 / 註冊</a>', status: 429 })
   const result = await host().tools.get('esj_fetch_my_replies').execute({})
@@ -202,6 +256,98 @@ test('favorites and viewing history still work through the registered tools', as
     assert.equal(result.ok, true)
     assert.equal(result.items[0].lastRead, '第九章')
   })
+})
+
+const favoritePage = (page) => `<title>我的收藏 - ESJ Zone</title>${logout}
+  <table class="table"><tr><td><a href="/detail/${100 + page}.html">示例 ${page}</a></td></tr></table>
+  <div class="book-page-caption">999 本作品</div>
+  <ul class="pagination"><li class="active"><span>${page}</span></li>
+    <li><a href="/my/favorite/3">3</a></li><li><a rel="last" href="/my/favorite/13/">末頁</a></li>
+  </ul>`
+
+test('favorites route to actual path pages and read the last page from its link', async t => {
+  const tool = host().tools.get('esj_fetch_favorites')
+  for (const page of [1, 2, 3, 13]) {
+    await t.test(`page ${page}`, async t => {
+      const requested = browserFixture(t, { html: favoritePage(page) })
+      const result = await tool.execute(page === 1 ? {} : { page })
+      assert.equal(requested(), `${site}/my/favorite${page > 1 ? `/${page}` : ''}`)
+      assert.equal(result.ok, true)
+      assert.equal(result.page, page)
+      assert.equal(result.totalPages, 13)
+      assert.equal(result.items[0].id, `${100 + page}.html`)
+    })
+  }
+})
+
+test('favorites reject invalid, redirected, mismatched and unavailable pages', async t => {
+  const tool = host().tools.get('esj_fetch_favorites')
+  for (const [page, fixture, code] of [
+    [0, { html: favoritePage(1) }, 'invalid_page'],
+    [2, { html: favoritePage(1), finalUrl: `${site}/my/favorite` }, 'page_mismatch'],
+    [2, { html: favoritePage(1) }, 'page_mismatch'],
+    [2, { html: favoritePage(1).split('<ul class="pagination">')[0] }, 'unexpected_page'],
+    [14, { html: favoritePage(1), finalUrl: `${site}/my/favorite` }, 'page_out_of_range'],
+    [14, { html: '', status: 404 }, 'page_out_of_range'],
+    [2, { html: '<form id="challenge-form"></form>', status: 403 }, 'site_verification'],
+  ]) {
+    await t.test(`${page} ${code}`, async t => {
+      const requested = browserFixture(t, fixture)
+      assert.equal((await tool.execute({ page })).code, code)
+      if (page === 0) assert.equal(requested(), undefined)
+    })
+  }
+})
+
+test('favorites distinguish an empty account table from missing list markup', async t => {
+  const tool = host().tools.get('esj_fetch_favorites')
+  const header = `<title>我的收藏 - ESJ Zone</title>${logout}`
+  await t.test('missing markup', async t => {
+    browserFixture(t, { html: header })
+    assert.equal((await tool.execute({})).code, 'unexpected_page')
+  })
+  await t.test('recognized empty table', async t => {
+    browserFixture(t, { html: header + '<div class="member-info"><table class="table"><tbody></tbody></table></div>' })
+    const result = await tool.execute({})
+    assert.equal(result.ok, true)
+    assert.equal(result.count, 0)
+  })
+})
+
+test('both login entrances save the selected account on the owning entry and survive a fresh host', async t => {
+  stubSignIn(t)
+  const entry = { id: 'esjzone' }
+  let persisted = { ...auth, login_password: 'old-password', chromePath: 'fixture-chrome' }
+  const editor = { async edit(target, update) {
+    assert.equal(target, entry)
+    persisted = update(persisted)
+  } }
+  const { tools, routes } = host(persisted, { entry, editor })
+  const agent = await tools.get('esj_login').execute({ email: 'agent@example.test', password: 'new-password' })
+  assert.equal(agent.ok, true)
+  assert.deepEqual(Object.keys(agent).sort(), ['message', 'ok'])
+  assert.equal(persisted.login_email, 'agent@example.test')
+  const panel = await request(routes, '/esjzone/login', { email: 'panel@example.test', password: 'second-password' })
+  assert.equal(panel.status, 200)
+  assert.deepEqual(persisted, { ews_key: 'new-key', ews_token: 'new-token', login_email: 'panel@example.test', chromePath: 'fixture-chrome' })
+  const fresh = await request(host(persisted).routes, '/esjzone/status')
+  assert.deepEqual(fresh.body, { loggedIn: true, email: 'panel@example.test' })
+})
+
+test('login reports save failure and retains the last account with missing or failing config editors', async t => {
+  stubSignIn(t)
+  for (const editor of [undefined, { async edit() { throw new Error('write rejected') } }]) {
+    const { tools, routes } = host(auth, { entry: { id: 'esjzone' }, editor })
+    const credentials = { email: 'new@example.test', password: 'new-password' }
+    const agent = await tools.get('esj_login').execute(credentials)
+    assert.equal(agent.ok, false)
+    assert.match(agent.message, /保存/)
+    const panel = await request(routes, '/esjzone/login', credentials)
+    assert.equal(panel.status, 500)
+    assert.match(panel.body.error, /保存/)
+    const saved = await request(routes, '/esjzone/status')
+    assert.deepEqual(saved.body, { loggedIn: true, email: auth.login_email })
+  }
 })
 
 test('settings hydrate login state from the actual host status response', async () => {

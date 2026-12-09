@@ -42,6 +42,8 @@ plugin_manager action=install_bundle target=link:D:/路径/dsh-esjzone
 
 「我的回复」和小说评论按站点的实际分页分组读取，页码从 1 开始。返回的 `count` 是本页条数，`totalPages` 是站点页数。登录失效、站点验证、页面结构异常和超出页码范围都会返回具体原因。
 
+收藏同样按站点页码读取。「我的回复」遇到个别无法解析的条目时仍会返回本页可读的回复，并通过 `skippedCount` 提示跳过条数。ESJ 登录成功并写入配置后，设置面板下次打开会回填已保存的邮箱。
+
 ## 前提
 
 - Node.js ≥ 22.13

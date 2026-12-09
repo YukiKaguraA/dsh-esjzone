@@ -10,15 +10,49 @@ export const inject = ['tools', 'connection']
 export function apply(ctx, config) {
   const cfg = { ...config }
 
+  async function loginAndSave(email, password) {
+    email = typeof email === 'string' ? email.trim() : ''
+    if (!email || typeof password !== 'string' || !password) {
+      return { ok: false, status: 400, message: '缺少邮箱或密码。请在 DSH 设置的 ESJ Zone 面板登录。' }
+    }
+
+    let result
+    try {
+      result = await login(cfg.chromePath, email, password)
+    } catch {
+      return { ok: false, status: 500, message: '无法启动 ESJ 登录，请检查浏览器配置后重试。' }
+    }
+    if (!result.ok) return { ok: false, status: 401, message: result.message || '登录失败' }
+
+    const session = { login_email: email, ews_key: result.ews_key, ews_token: result.ews_token }
+    try {
+      const entry = ctx.fiber?.entry
+      const editor = ctx.get('configEditor')
+      if (!entry || !editor) throw new Error('ESJ configuration entry or editor unavailable')
+      await editor.edit(entry, current => {
+        const next = { ...current, ...session }
+        // 删除键以保证 YAML 往返一致。
+        delete next.login_password
+        return next
+      })
+    } catch {
+      return { ok: false, status: 500, message: 'ESJ 已验证登录，但保存账号和会话失败。请检查当前 DSH 配置是否可写后重试。' }
+    }
+
+    Object.assign(cfg, session)
+    delete cfg.login_password
+    return { ok: true, email, message: 'ESJ 登录成功，账号和会话已保存。' }
+  }
+
   // ── 登录工具（Agent 调用）──
   ctx.tools.register({
     name: 'esj_login',
-    description: '用 ESJ Zone 账号密码自动登录，获取并保存 Cookie。如果已配置 login_email 和 login_password，无需传参；也可以手动传 email 和 password。登录成功后自动保存 ews_key / ews_token 到插件配置，login_password 会被清除。',
+    description: '登录 ESJ Zone 并保存账号和会话。可使用已有插件配置，或传入 email 和 password。成功保存后会清除配置里的旧密码。日常登录可在 DSH 设置的 ESJ Zone 面板完成。',
     parameters: {
       type: 'object',
       properties: {
-        email: { type: 'string', description: 'ESJ 登录邮箱（可选，优先用插件配置中的 login_email）' },
-        password: { type: 'string', description: 'ESJ 登录密码（可选，优先用插件配置中的 login_password）' }
+        email: { type: 'string', description: 'ESJ 登录邮箱（省略时使用插件配置中的 login_email）' },
+        password: { type: 'string', description: 'ESJ 登录密码（省略时使用插件配置中的 login_password）' }
       },
       required: [],
       additionalProperties: false
@@ -29,43 +63,12 @@ export function apply(ctx, config) {
         if (!value || !value.ok) {
           return [{ type: 'text', text: '✗ ' + ((value && value.message) || '登录失败') }]
         }
-        return [{ type: 'text', text: '✅ ESJ 登录成功！Cookie 已自动保存。' }]
+        return [{ type: 'text', text: `✅ ${value.message}` }]
       }
     },
-    async execute(args) {
-      try {
-        const email = args.email || cfg.login_email
-        const password = args.password || cfg.login_password
-
-        if (!email || !password) {
-          return { ok: false, message: '未提供邮箱或密码。请在插件配置中设置 login_email 和 login_password，或传参给本工具。' }
-        }
-
-        const chromePath = cfg.chromePath || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
-        const result = await login(chromePath, email, password)
-
-        if (result.ok) {
-          // 写入 Cookie + 清除密码
-          const entry = ctx.fiber.entry
-          const editor = ctx.get('configEditor')
-          if (entry && editor) {
-            await editor.edit(entry, current => {
-              const next = { ...current, ews_key: result.ews_key, ews_token: result.ews_token }
-              // 登录成功后清除密码。不能用 login_password: undefined —— undefined 键会导致
-              // configEditor 的 isDeepStrictEqual 校验失败（YAML 会丢弃 undefined，但对象里仍有该键）。
-              delete next.login_password
-              return next
-            })
-          }
-          cfg.ews_key = result.ews_key
-          cfg.ews_token = result.ews_token
-          delete cfg.login_password
-        }
-
-        return JSON.parse(JSON.stringify(result))
-      } catch (err) {
-        return { ok: false, message: `登录异常: ${err.message}` }
-      }
+    async execute(args = {}) {
+      const { ok, message } = await loginAndSave(args.email ?? cfg.login_email, args.password ?? cfg.login_password)
+      return { ok, message }
     }
   })
 
@@ -76,7 +79,7 @@ export function apply(ctx, config) {
     parameters: {
       type: 'object',
       properties: {
-        page: { type: 'integer', description: '页码，从 1 开始，默认 1。每页约 18 条。' }
+        page: { type: 'integer', description: '站点收藏页码，从 1 开始，默认 1。' }
       },
       required: [],
       additionalProperties: false
@@ -94,16 +97,8 @@ export function apply(ctx, config) {
         return [{ type: 'text', text: `📚 ESJ 收藏（第 ${value.page}/${value.totalPages} 页，共 ${value.count} 条）\n\n${lines.join('\n')}` }]
       }
     },
-    async execute(args) {
-      try {
-        if (!cfg.ews_key || !cfg.ews_token) {
-          return { ok: false, message: '未配置 ESJ Cookie。请用 esj_login 工具登录，或在插件配置中手动设置 ews_key / ews_token。' }
-        }
-        const result = await fetchFavorites(cfg, args.page || 1)
-        return JSON.parse(JSON.stringify(result))
-      } catch (err) {
-        return { ok: false, message: `抓取异常: ${err.message}` }
-      }
+    async execute(args = {}) {
+      return fetchFavorites(cfg, args.page)
     }
   })
 
@@ -197,7 +192,8 @@ export function apply(ctx, config) {
           it.content.slice(0, 300),
           it.url,
         ].filter(Boolean).join('\n'))
-        return [{ type: 'text', text: `💬 ESJ 我的回复（第 ${value.page}/${value.totalPages} 页，本页 ${value.count} 条）\n\n${lines.join('\n\n')}` }]
+        const skipped = value.skippedCount ? `，跳过 ${value.skippedCount} 条无法读取的回复` : ''
+        return [{ type: 'text', text: `💬 ESJ 我的回复（第 ${value.page}/${value.totalPages} 页，本页 ${value.count} 条${skipped}）\n\n${lines.join('\n\n')}` }]
       },
     },
     async execute(args = {}) {
@@ -242,38 +238,11 @@ export function apply(ctx, config) {
       path: '/esjzone/login',
       handler: async (req, res) => {
         const body = await readBody(req)
-        const email = body.email
-        const password = body.password
-        if (!email || !password) {
-          return sendJson(res, 400, { ok: false, error: '缺少邮箱或密码' })
+        const result = await loginAndSave(body?.email, body?.password)
+        if (!result.ok) {
+          return sendJson(res, result.status, { ok: false, error: result.message })
         }
-
-        try {
-          const chromePath = cfg.chromePath || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
-          const result = await login(chromePath, email, password)
-          if (!result.ok) {
-            return sendJson(res, 401, { ok: false, error: result.message || '登录失败' })
-          }
-
-          // 保存 Cookie，清除密码
-          const entry = webCtx.fiber.entry
-          const editor = webCtx.get('configEditor')
-          if (entry && editor) {
-            await editor.edit(entry, current => {
-              const next = { ...current, ews_key: result.ews_key, ews_token: result.ews_token, login_email: email }
-              delete next.login_password
-              return next
-            })
-          }
-          cfg.ews_key = result.ews_key
-          cfg.ews_token = result.ews_token
-          cfg.login_email = email
-          delete cfg.login_password
-
-          sendJson(res, 200, { ok: true, loggedIn: true, email })
-        } catch (err) {
-          sendJson(res, 500, { ok: false, error: `登录异常: ${err.message}` })
-        }
+        sendJson(res, 200, { ok: true, loggedIn: true, email: result.email })
       }
     }), 'esjzone: POST /esjzone/login')
   })
