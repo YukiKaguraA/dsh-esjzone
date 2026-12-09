@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import puppeteer from 'puppeteer-core'
 import { apply } from '../index.js'
+import { launchOptions } from '../lib/scraper.js'
 
 const site = 'https://www.esjzone.cc'
 const detail = '/detail/12345.html'
@@ -57,6 +58,24 @@ function request(routes, path, body) {
     })
   })
 }
+
+test('browser launch defaults to an offscreen headful window with a persistent profile', () => {
+  const offscreen = launchOptions({})
+  assert.equal(offscreen.headless, false)
+  assert.ok(offscreen.args.includes('--window-position=-32000,-32000'))
+  assert.match(offscreen.userDataDir, /plugins-data[\\/]esjzone[\\/]chrome-profile$/)
+
+  const headless = launchOptions({ browserMode: 'headless' })
+  assert.equal(headless.headless, true)
+  assert.ok(!headless.args.includes('--window-position=-32000,-32000'))
+
+  const custom = launchOptions({ profileDir: 'D:/tmp/esj-profile' })
+  assert.equal(custom.userDataDir, 'D:/tmp/esj-profile')
+
+  const visible = launchOptions({}, { visible: true })
+  assert.equal(visible.headless, false)
+  assert.ok(!visible.args.includes('--window-position=-32000,-32000'))
+})
 
 function stubSignIn(t) {
   const delays = new Set([1500, 2500, 4000])
@@ -264,6 +283,31 @@ const favoritePage = (page) => `<title>我的收藏 - ESJ Zone</title>${logout}
   <ul class="pagination"><li class="active"><span>${page}</span></li>
     <li><a href="/my/favorite/3">3</a></li><li><a rel="last" href="/my/favorite/13/">末頁</a></li>
   </ul>`
+
+test('browser launches serialize on the shared profile', async t => {
+  let active = 0
+  let peak = 0
+  t.mock.method(puppeteer, 'launch', async () => {
+    active += 1
+    peak = Math.max(peak, active)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    let visited = ''
+    return {
+      newPage: async () => ({
+        goto: async url => { visited = url; return { status: () => 200, headers: () => ({}) } },
+        url: () => visited,
+        content: async () => favoritePage(visited.endsWith('/my/favorite/2') ? 2 : 1),
+      }),
+      setCookie: async () => {},
+      close: async () => { active -= 1 },
+    }
+  })
+  const tool = host().tools.get('esj_fetch_favorites')
+  const [first, second] = await Promise.all([tool.execute({}), tool.execute({ page: 2 })])
+  assert.equal(peak, 1)
+  assert.equal(first.ok, true)
+  assert.equal(second.ok, true)
+})
 
 test('favorites route to actual path pages and read the last page from its link', async t => {
   const tool = host().tools.get('esj_fetch_favorites')

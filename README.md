@@ -44,6 +44,18 @@ plugin_manager action=install_bundle target=link:D:/路径/dsh-esjzone
 
 收藏同样按站点页码读取。「我的回复」遇到个别无法解析的条目时仍会返回本页可读的回复，并通过 `skippedCount` 提示跳过条数。ESJ 登录成功并写入配置后，设置面板下次打开会回填已保存的邮箱。
 
+## 浏览器模式
+
+抓取默认使用「屏外 headful」Chrome：窗口会真实渲染，但被移到屏幕外，用于通过 ESJ 的站点验证。Chrome profile 持久化在 `~/.dsh/plugins-data/esjzone/chrome-profile`，用于复用站点验证状态和登录 Cookie。
+
+可在插件配置中调整：
+
+- `browserMode: headless` — 改回无头模式；速度更快，但 ESJ 可能返回验证页。
+- `profileDir` — 自定义 Chrome profile 目录；同一个目录不能同时被两个 Chrome 实例使用，插件内部已串行抓取。
+- `chromePath` — Chrome 可执行文件路径。
+
+登录时会打开一个可见的 Chrome 窗口，方便在出现站点验证时手动完成。
+
 ## 前提
 
 - Node.js ≥ 22.13

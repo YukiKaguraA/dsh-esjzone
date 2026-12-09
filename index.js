@@ -18,7 +18,7 @@ export function apply(ctx, config) {
 
     let result
     try {
-      result = await login(cfg.chromePath, email, password)
+      result = await login(cfg, email, password)
     } catch {
       return { ok: false, status: 500, message: '无法启动 ESJ 登录，请检查浏览器配置后重试。' }
     }
